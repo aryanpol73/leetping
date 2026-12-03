@@ -2,10 +2,44 @@ import { getDocumentAsync } from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { useState } from 'react';
 import { Linking, Text, View } from 'react-native';
+import { supportsBrowserSolveSync } from '../lib/browserSolveSync';
 import { SOLVE_HISTORY_LIMIT, SOLVE_HISTORY_URL } from '../lib/solveHistory';
 import { useStore } from '../state/store';
 import { colors } from '../theme';
 import { Button, s } from './ui';
+
+export function SolveHistorySync() {
+  const { browserSolveSync } = useStore();
+  const [setup, setSetup] = useState(false);
+  if (!supportsBrowserSolveSync()) {
+    return <Text style={s.meta}>Recent Accepted submissions sync automatically. Full-history sync is available on desktop Chrome and Edge.</Text>;
+  }
+  if (browserSolveSync === 'synced') {
+    return <Text style={[s.meta, { color: colors.good }]}>Browser sync is active. Auto-plan refreshes your solved list before choosing questions.</Text>;
+  }
+  if (browserSolveSync === 'signed-out' || browserSolveSync === 'wrong-account') {
+    return (
+      <View style={{ gap: 8 }}>
+        <Text style={s.meta}>Sign in to the same LeetCode account in this browser. LeetPing checks again when you return.</Text>
+        <Button kind="ghost" label="Open LeetCode" onPress={() => Linking.openURL('https://leetcode.com/')} />
+      </View>
+    );
+  }
+  return (
+    <View style={{ gap: 8 }}>
+      <Text style={s.meta}>{browserSolveSync === 'failed'
+        ? 'The browser companion could not read your solve list. Check that you’re signed in to LeetCode, then try Auto-plan again.'
+        : 'Set up the browser companion once to sync your full Accepted history automatically.'}</Text>
+      <Button kind="ghost" label={setup ? 'Hide browser setup' : 'Set up automatic sync'} onPress={() => setSetup((visible) => !visible)} />
+      {setup ? (
+        <>
+          <Text style={s.meta}>Download and unzip the companion. In Chrome or Edge, open the Extensions page, enable Developer mode, and choose Load unpacked. Select the leetping-solve-sync folder, then reload LeetPing.</Text>
+          <Button label="Download browser companion" onPress={() => Linking.openURL('https://leetping.vercel.app/leetping-solve-sync.zip')} />
+        </>
+      ) : null}
+    </View>
+  );
+}
 
 export function SolveHistoryImport({ username }: { username: string }) {
   const { importSolveHistory } = useStore();

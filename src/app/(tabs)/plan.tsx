@@ -1,7 +1,7 @@
 import { router } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
-import { SolveHistoryImport } from '../../components/SolveHistoryImport';
+import { SolveHistoryImport, SolveHistorySync } from '../../components/SolveHistoryImport';
 import { Button, Card, Check, Chip, ProblemRow, Screen, SectionLabel, Stepper, s } from '../../components/ui';
 import { confirmAction } from '../../lib/confirm';
 import { addDays, dayKey, friendlyDay } from '../../lib/dates';
@@ -235,8 +235,9 @@ function AutoPlanner({
             <>
               <Text style={s.meta}>{acceptedCount === undefined
                 ? 'Auto-plan checks your LeetCode profile before choosing questions.'
-                : `LeetPing has ${storedCount} accepted question IDs for ${acceptedCount} reported solves. Import your history to verify this topic.`}</Text>
-              <SolveHistoryImport key={state.username} username={state.username} />
+                : `LeetPing has ${storedCount} accepted question IDs for ${acceptedCount} reported solves. Auto-plan needs the missing solves to check this topic.`}</Text>
+              <SolveHistorySync key={state.username} />
+              <SolveHistoryImport username={state.username} />
             </>
           ) : acceptedCount === storedCount ? <Text style={s.meta}>Solve history matches your LeetCode profile.</Text> : null}
           <Button label={`Plan ${perDay * days} problems`} onPress={go} loading={busy} />

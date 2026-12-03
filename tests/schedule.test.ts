@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { practiceAlarm } from '../src/lib/alarmMessages';
 import { addDays, dayKey } from '../src/lib/dates';
 import { findAutoPlanProblems, knownSolved, pickAutoPlanProblems, rankTopicGaps, rememberSolved } from '../src/lib/planning';
@@ -248,4 +250,42 @@ test('auto-plan excludes candidates in the wrong topic or difficulty', async () 
     ],
   }), { difficulty: 'Easy', tags: ['array'] }, 3, base);
   assert.deepEqual(result.map(({ slug }) => slug), ['matches']);
+});
+
+test('browser sync reads the signed-in account and returns only confirmed problem slugs', async () => {
+  type Sender = { origin: string; frameId: number };
+  type WorkerListener = (request: { type: string; username: string }, sender: Sender, reply: (response: unknown) => void) => boolean;
+  let listener!: WorkerListener;
+  let requests = 0;
+  const history = {
+    user_name: 'user',
+    num_solved: 1,
+    stat_status_pairs: [
+      { status: 'ac', stat: { question__title_slug: 'two-sum' }, anotherField: 'ignored' },
+      { status: 'notac', stat: { question__title_slug: 'lru-cache' } },
+    ],
+  };
+  runInNewContext(readFileSync('browser-extension/sync.js', 'utf8'), {
+    chrome: { runtime: { onMessage: { addListener: (handler: WorkerListener) => { listener = handler; } } } },
+    AbortSignal,
+    fetch: async (url: string, options: RequestInit) => {
+      assert.equal(url, 'https://leetcode.com/api/problems/all/');
+      assert.equal(options.credentials, 'include');
+      assert.equal(options.redirect, 'error');
+      requests++;
+      return { ok: true, json: async () => history };
+    },
+  });
+  const message = { type: 'leetping:solve-sync:v1', username: 'user' };
+  const sender = { origin: 'https://leetping.vercel.app', frameId: 0 };
+  assert.equal(listener(message, { ...sender, origin: 'https://other.example' }, () => {}), false);
+  assert.equal(listener(message, { ...sender, frameId: 1 }, () => {}), false);
+  assert.equal(requests, 0);
+  const read = (username: string) => new Promise<unknown>((resolve) => {
+    assert.equal(listener({ ...message, username }, sender, (data) => resolve(JSON.parse(JSON.stringify(data)))), true);
+  });
+  assert.deepEqual(await read('USER'), { status: 'synced', username: 'user', slugs: ['two-sum'] });
+  assert.deepEqual(await read('another'), { status: 'wrong-account' });
+  history.num_solved = 2;
+  assert.deepEqual(await read('user'), { status: 'failed' });
 });

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Alert, Image, Linking, Text, TextInput, View } from 'react-native';
-import { SolveHistoryImport } from '../../components/SolveHistoryImport';
+import { SolveHistoryImport, SolveHistorySync } from '../../components/SolveHistoryImport';
 import { confirmAction } from '../../lib/confirm';
 import { Bar, Button, Card, Heatmap, Screen, SectionLabel, s } from '../../components/ui';
 import { DEFAULT_FALLBACK, profileUrl } from '../../lib/leetcode';
@@ -133,7 +133,7 @@ export default function ProfileScreen() {
 
       <SectionLabel>Solve history</SectionLabel>
       <Card>
-        <Text style={s.meta}>Import your older Accepted problems so Auto-plan can verify more topics.</Text>
+        <SolveHistorySync key={`sync:${state.username}`} />
         <SolveHistoryImport key={state.username} username={state.username} />
       </Card>
 

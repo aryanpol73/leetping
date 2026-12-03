@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "LeetPing Solve Sync",
+  "version": "1.0.0",
+  "description": "Keeps LeetPing's solved problems up to date using your LeetCode sign-in.",
+  "host_permissions": ["https://leetcode.com/*"],
+  "background": { "service_worker": "sync.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://leetping.vercel.app/*"],
+      "js": ["bridge.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

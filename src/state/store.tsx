@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AppState as RNAppState } from 'react-native';
+import { syncBrowserSolves, type BrowserSolveResult } from '../lib/browserSolveSync';
 import { addDays, dayKey } from '../lib/dates';
 import {
   DEFAULT_FALLBACK,
@@ -17,7 +18,6 @@ import { accountKey, accountProfile, canVerifyUnsolved, parseSolveHistory, remem
 import type { AppState, Difficulty, PlanItem, ProblemRef, Reminder } from '../lib/types';
 
 const AUTO_SYNC_MS = 5 * 60 * 1000;
-const PLAN_PROFILE_MAX_AGE_MS = 60 * 1000;
 
 function friendlyError(e: unknown): string {
   const msg = (e as Error)?.message ?? '';
@@ -54,6 +54,7 @@ interface Store {
   syncing: boolean;
   syncError?: string;
   queued: number;
+  browserSolveSync?: BrowserSolveResult['status'];
   sync: () => Promise<void>;
   connect: (username: string) => Promise<void>;
   disconnect: () => void;
@@ -81,6 +82,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string>();
   const [queued, setQueued] = useState(0);
+  const [browserSyncStatus, setBrowserSyncStatus] = useState<{ username: string; status: BrowserSolveResult['status'] }>();
   const stateRef = useRef(state);
   const planningRef = useRef(false);
   useLayoutEffect(() => {
@@ -110,6 +112,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return () => clearTimeout(t);
   }, [state, ready]);
 
+  const syncSolveHistory = useCallback(async (username: string) => {
+    const key = accountKey(username);
+    const result = await syncBrowserSolves(username);
+    if (accountKey(stateRef.current.username) !== key) return result;
+    setBrowserSyncStatus({ username, status: result.status });
+    if (result.status === 'synced') {
+      setState((s) => accountKey(s.username) === key
+        ? { ...s, acceptedQuestions: rememberAccepted(s, result.slugs) }
+        : s);
+    }
+    return result;
+  }, []);
+
   const sync = useCallback(async () => {
     setSyncing(true);
     setSyncError(undefined);
@@ -138,19 +153,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setSyncing(false);
   }, []);
 
-  // Sync on launch and whenever the app comes back to the foreground
+  // Refresh both views of solve history on launch, on return, and during active use.
   useEffect(() => {
     if (!ready) return;
     const maybeSync = () => {
       const s = stateRef.current;
+      if (s.username) void syncSolveHistory(s.username);
       const stale = Date.now() - (s.lastSync ?? 0) > AUTO_SYNC_MS || s.daily?.date !== dayKey();
       if (stale) sync();
       else rescheduleAll(s).then(setQueued).catch(() => {});
     };
     maybeSync();
     const sub = RNAppState.addEventListener('change', (st) => st === 'active' && maybeSync());
-    return () => sub.remove();
-  }, [ready, sync]);
+    const timer = setInterval(() => {
+      if (RNAppState.currentState === 'active') maybeSync();
+    }, AUTO_SYNC_MS);
+    return () => {
+      sub.remove();
+      clearInterval(timer);
+    };
+  }, [ready, state.username, sync, syncSolveHistory]);
 
   const connect = useCallback(async (username: string) => {
     setSyncing(true);
@@ -193,26 +215,35 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const initial = stateRef.current;
       const { username } = initial;
       if (!username) throw new Error('Connect your LeetCode username before using Auto-plan.');
-      const cached = accountProfile(initial);
-      const profile = cached?.acceptedProblemCount !== undefined && Date.now() - cached.fetchedAt <= PLAN_PROFILE_MAX_AGE_MS
-        ? cached
-        : await fetchProfile(username);
+      const [publicProfile, browserHistory] = await Promise.allSettled([fetchProfile(username), syncSolveHistory(username)]);
+      const synced = browserHistory.status === 'fulfilled' && browserHistory.value.status === 'synced' ? browserHistory.value : undefined;
+      const profile = publicProfile.status === 'fulfilled' ? publicProfile.value : synced ? accountProfile(initial) : undefined;
+      if (!profile) throw new Error('Could not refresh your solves on LeetCode. Try Auto-plan again.');
       if (accountKey(profile.username) !== accountKey(username)) throw new Error('LeetCode returned a different account. Reconnect your profile.');
-      const recent = profile.recent.map((submission) => submission.slug);
+      const slugs = [...profile.recent.map((submission) => submission.slug), ...(synced?.slugs ?? [])];
       const observed = (current: AppState) => {
         const currentProfile = accountProfile(current);
         return {
           ...current,
           profile: currentProfile && currentProfile.fetchedAt > profile.fetchedAt ? currentProfile : profile,
-          acceptedQuestions: rememberAccepted(current, recent),
+          acceptedQuestions: rememberAccepted(current, slugs),
         };
       };
       const sameAccount = (current: AppState) => accountKey(current.username) === accountKey(username);
+      const canPlan = (current: AppState) =>
+        (synced !== undefined && synced.slugs.length >= (accountProfile(current)?.acceptedProblemCount ?? 0))
+        || canVerifyUnsolved(current, o.tagSlug);
       const snapshot = () => {
         const current = stateRef.current;
         if (!sameAccount(current)) throw new Error('Your LeetCode account changed. Try Auto-plan again.');
         const next = observed(current);
-        if (!canVerifyUnsolved(next, o.tagSlug)) throw new Error('Import or refresh your solve history to plan this topic, or choose a topic where you have zero solves.');
+        if (!canPlan(next)) {
+          const status = browserHistory.status === 'fulfilled' ? browserHistory.value.status : 'failed';
+          if (status === 'signed-out') throw new Error('Sign in to LeetCode in this browser and try Auto-plan again.');
+          if (status === 'wrong-account') throw new Error('The browser is signed in to a different LeetCode account.');
+          if (status === 'unavailable') throw new Error('Set up automatic solve sync, or import your solve history on this device to plan this topic.');
+          throw new Error('LeetCode did not return a complete solve list. Try syncing again or choose a topic with zero solves.');
+        }
         return next;
       };
       setState((current) => sameAccount(current) ? observed(current) : current);
@@ -231,7 +262,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setState((s) => {
         if (!sameAccount(s)) return s;
         const updated = observed(s);
-        if (!canVerifyUnsolved(updated, o.tagSlug)) return updated;
+        if (!canPlan(updated)) return updated;
         const available = new Set(pickAutoPlanProblems(items, updated, need).map((p) => p.slug));
         return { ...updated, plan: [...s.plan, ...items.filter((p) => available.has(p.slug))] };
       });
@@ -239,7 +270,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     } finally {
       planningRef.current = false;
     }
-  }, []);
+  }, [syncSolveHistory]);
 
   const value = useMemo<Store>(
     () => ({
@@ -248,6 +279,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       syncing,
       syncError,
       queued,
+      browserSolveSync: browserSyncStatus?.username === state.username ? browserSyncStatus?.status : undefined,
       sync,
       connect,
       autoPlan,
@@ -308,7 +340,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setSetting: (k, v) => setState((s) => ({ ...s, [k]: v })),
       reschedule: async () => setQueued(await rescheduleAll(stateRef.current)),
     }),
-    [state, ready, syncing, syncError, queued, sync, connect, autoPlan, importSolveHistory],
+    [state, ready, syncing, syncError, queued, sync, connect, autoPlan, importSolveHistory, browserSyncStatus],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
