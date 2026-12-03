@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { practiceAlarm } from '../src/lib/alarmMessages';
 import { addDays, dayKey } from '../src/lib/dates';
-import { findAutoPlanProblems, knownSolved, pickAutoPlanProblems, rememberSolved } from '../src/lib/planning';
+import { findAutoPlanProblems, knownSolved, pickAutoPlanProblems, rankTopicGaps, rememberSolved } from '../src/lib/planning';
+import { canVerifyUnsolved, parseSolveHistory, rememberAccepted, solvedByTopic } from '../src/lib/solveHistory';
 import { autoComplete, buildQueue, MAX_QUEUED, solvedToday } from '../src/lib/schedule';
 import type { AppState, PlanItem, Profile } from '../src/lib/types';
 
@@ -187,4 +188,64 @@ test('auto-plan looks beyond solved questions and picks distinct free problems i
   }, options, 2, () => state);
   assert.deepEqual(offsets, [0, 3]);
   assert.deepEqual(pickAutoPlanProblems([...candidates, ...candidates], state, 3).map((p) => p.slug), ['fresh-b', 'fresh-a']);
+});
+
+test('older imported solves are excluded, and a short public history cannot verify a practiced topic', () => {
+  const profile = {
+    ...profileWith([NOW.getTime() / 1000]),
+    acceptedProblemCount: 2,
+    topicCountsAvailable: true,
+    skills: [{ tag: 'Array', slug: 'array', solved: 2, level: 'fundamental' as const }],
+  };
+  const partial = base({ username: 'u', profile, solvedQuestions: { 'leetcode:u': ['lru-cache'] } });
+  assert.equal(canVerifyUnsolved(partial, 'array'), false);
+  assert.equal(canVerifyUnsolved(partial, 'graph'), true);
+  assert.equal(canVerifyUnsolved({ ...partial, profile: { ...profile, topicCountsAvailable: false } }, 'graph'), false);
+
+  const full = { ...partial, solvedQuestions: undefined, acceptedQuestions: rememberAccepted(partial, ['lru-cache']) };
+  assert.equal(canVerifyUnsolved(full, 'array'), true);
+  const suggestions = pickAutoPlanProblems([item({ slug: 'lru-cache' }), item({ slug: 'new-problem' })], full, 2);
+  assert.deepEqual(suggestions.map((problem) => problem.slug), ['new-problem']);
+  assert.equal(canVerifyUnsolved({ ...full, profile: { ...profile, acceptedProblemCount: 3 } }, 'array'), false);
+});
+
+test('history import checks account ownership, accepted status, and completeness', () => {
+  const entries = [
+    { status: 'ac', stat: { question__title_slug: 'two-sum' } },
+    { status: 'ac', stat: { question__title_slug: 'lru-cache' } },
+    { status: 'notac', stat: { question__title_slug: 'group-anagrams' } },
+  ];
+  const history = { user_name: 'U', num_solved: 2, stat_status_pairs: entries };
+  assert.deepEqual(parseSolveHistory(JSON.stringify(history), 'u'), ['two-sum', 'lru-cache']);
+  assert.throws(() => parseSolveHistory(JSON.stringify(history), 'someone-else'), /different LeetCode account/);
+  assert.throws(() => parseSolveHistory(JSON.stringify({ ...history, num_solved: 4 }), 'u'), /incomplete solve list/);
+});
+
+test('topic stars are specific to each connected account and prioritize untouched subjects', () => {
+  const topics = [{ slug: 'array' }, { slug: 'graph' }, { slug: 'stack' }];
+  const forUser = (username: string, slug: string) => base({
+    username,
+    profile: {
+      ...profileWith([]),
+      username,
+      topicCountsAvailable: true,
+      acceptedProblemCount: 8,
+      skills: [{ slug, tag: slug, level: 'fundamental', solved: 8 }],
+    },
+  });
+  assert.deepEqual(rankTopicGaps(topics, solvedByTopic(forUser('amy', 'array')), 2), [topics[1], topics[2]]);
+  assert.deepEqual(rankTopicGaps(topics, solvedByTopic(forUser('ron', 'graph')), 2), [topics[0], topics[2]]);
+  assert.deepEqual(rankTopicGaps(topics, solvedByTopic(base())), []);
+});
+
+test('auto-plan excludes candidates in the wrong topic or difficulty', async () => {
+  const result = await findAutoPlanProblems(async () => ({
+    total: 3,
+    problems: [
+      item({ slug: 'wrong-difficulty', difficulty: 'Hard', tagSlugs: ['array'] }),
+      item({ slug: 'wrong-topic', tagSlugs: ['graph'] }),
+      item({ slug: 'matches', tagSlugs: ['array'] }),
+    ],
+  }), { difficulty: 'Easy', tags: ['array'] }, 3, base);
+  assert.deepEqual(result.map(({ slug }) => slug), ['matches']);
 });

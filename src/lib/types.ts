@@ -7,6 +7,7 @@ export interface ProblemRef {
   difficulty: Difficulty;
   paidOnly?: boolean;
   tags?: string[];
+  tagSlugs?: string[];
   acRate?: number;
 }
 
@@ -73,6 +74,9 @@ export interface Profile {
   badges: { name: string; icon: string }[];
   languages: { name: string; solved: number }[];
   skills: SkillStat[];
+  /** Omitted when LeetCode does not return a trustworthy total or topic breakdown. */
+  acceptedProblemCount?: number;
+  topicCountsAvailable?: boolean;
   contest?: ContestInfo;
   fetchedAt: number;
 }
@@ -97,6 +101,8 @@ export interface AppState {
   plan: PlanItem[];
   /** Accepted or manually recorded problem slugs, grouped by LeetCode account. */
   solvedQuestions?: Record<string, string[]>;
+  /** Confirmed Accepted slugs, independent from manually excluded problems. */
+  acceptedQuestions?: Record<string, string[]>;
   reminders: Reminder[];
   /** Use Android exact "alarm clock" delivery when permitted */
   alarmMode: boolean;

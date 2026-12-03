@@ -62,8 +62,12 @@ export const profileUrl = (username: string) => `https://leetcode.com/u/${userna
 export const contestUrl = (slug: string) => `https://leetcode.com/contest/${slug}/`;
 export const iconUrl = (icon: string) => (icon.startsWith('http') ? icon : `https://leetcode.com${icon}`);
 
-const countOf = (list: { difficulty: string; count: number }[] | undefined, d: string) =>
-  list?.find((x) => x.difficulty === d)?.count ?? 0;
+const findCount = (list: { difficulty: string; count: number }[] | undefined, difficulty: string) =>
+  list?.find((entry) => entry.difficulty === difficulty)?.count;
+const countOf = (list: Parameters<typeof findCount>[0], difficulty: string) => findCount(list, difficulty) ?? 0;
+const verifiedCount = (count: unknown) =>
+  typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : undefined;
+type ProfileTag = { tagName: string; tagSlug: string; problemsSolved: number };
 
 /** submissionCalendar is a JSON string of {unixSecondsAtUtcMidnight: count} */
 export function parseCalendar(raw: unknown): Record<string, number> {
@@ -108,12 +112,22 @@ async function profileFromGraphQL(username: string): Promise<Profile> {
   if (!u) throw new NotFound(username);
   const ac = u.submitStatsGlobal?.acSubmissionNum;
   const all = data.allQuestionsCount;
+  const acceptedProblemCount = verifiedCount(findCount(ac, 'All'));
+  const levels = ['fundamental', 'intermediate', 'advanced'] as const;
+  const tagGroups = u.tagProblemCounts as Partial<Record<(typeof levels)[number], ProfileTag[]>> | undefined;
   const skills: SkillStat[] = [];
-  for (const level of ['fundamental', 'intermediate', 'advanced'] as const) {
-    for (const t of u.tagProblemCounts?.[level] ?? []) {
-      skills.push({ tag: t.tagName, slug: t.tagSlug, solved: t.problemsSolved, level });
+  for (const level of levels) {
+    const tags = tagGroups?.[level];
+    if (!Array.isArray(tags)) continue;
+    for (const t of tags) {
+      if (typeof t?.tagSlug === 'string' && verifiedCount(t.problemsSolved) !== undefined) {
+        skills.push({ tag: t.tagName, slug: t.tagSlug, solved: t.problemsSolved, level });
+      }
     }
   }
+  const topicCountsAvailable = levels.every((level) => Array.isArray(tagGroups?.[level]))
+    && skills.length === levels.reduce((total, level) => total + (tagGroups?.[level]?.length ?? 0), 0)
+    && (skills.some((tag) => tag.solved > 0) || acceptedProblemCount === 0);
   const c = data.userContestRanking;
   const contest: ContestInfo | undefined = c
     ? {
@@ -145,6 +159,8 @@ async function profileFromGraphQL(username: string): Promise<Profile> {
       .map((l: any) => ({ name: l.languageName, solved: l.problemsSolved }))
       .sort((a: any, b: any) => b.solved - a.solved),
     skills,
+    acceptedProblemCount,
+    topicCountsAvailable,
     contest,
     fetchedAt: Date.now(),
   };
@@ -181,6 +197,7 @@ async function profileFromRest(username: string): Promise<Profile> {
     badges: [],
     languages: [],
     skills: [],
+    acceptedProblemCount: verifiedCount(solved.solvedProblem),
     fetchedAt: Date.now(),
   };
 }
@@ -216,6 +233,7 @@ function toRef(q: any): ProblemRef {
     difficulty: q.difficulty as Difficulty,
     paidOnly: !!q.isPaidOnly,
     tags: (q.topicTags ?? []).map((t: any) => t.name),
+    tagSlugs: q.topicTags?.flatMap((tag: { slug?: string }) => tag.slug ? [tag.slug] : []),
     acRate: typeof q.acRate === 'number' ? q.acRate : undefined,
   };
 }

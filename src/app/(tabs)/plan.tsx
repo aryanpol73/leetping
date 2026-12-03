@@ -1,12 +1,14 @@
 import { router } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
+import { SolveHistoryImport } from '../../components/SolveHistoryImport';
 import { Button, Card, Check, Chip, ProblemRow, Screen, SectionLabel, Stepper, s } from '../../components/ui';
 import { confirmAction } from '../../lib/confirm';
 import { addDays, dayKey, friendlyDay } from '../../lib/dates';
 import { POPULAR_TAGS } from '../../lib/leetcode';
-import { knownSolved } from '../../lib/planning';
-import type { Difficulty, PlanItem } from '../../lib/types';
+import { knownSolved, rankTopicGaps } from '../../lib/planning';
+import { acceptedSlugs, accountProfile, canVerifyUnsolved, solvedByTopic } from '../../lib/solveHistory';
+import type { AppState, Difficulty, PlanItem } from '../../lib/types';
 import { useStore } from '../../state/store';
 import { colors } from '../../theme';
 
@@ -66,7 +68,7 @@ export default function Plan() {
             setShowAuto(false);
           }}
           autoPlan={autoPlan}
-          weak={weakTopics(state.profile?.skills)}
+          state={state}
         />
       ) : null}
       {autoResult ? <Text accessibilityLiveRegion="polite" style={s.meta}>{autoResult}</Text> : null}
@@ -160,28 +162,29 @@ export default function Plan() {
   );
 }
 
-function weakTopics(skills?: { tag: string; slug: string; solved: number; level: string }[]) {
-  if (!skills?.length) return [];
-  // Topics from the popular list you've solved the fewest problems in.
-  const bySlug = new Map(skills.map((x) => [x.slug, x.solved]));
-  return [...POPULAR_TAGS].sort((a, b) => (bySlug.get(a.slug) ?? 0) - (bySlug.get(b.slug) ?? 0)).slice(0, 3).map((t) => t.slug);
-}
-
 function AutoPlanner({
   onDone,
   autoPlan,
-  weak,
+  state,
 }: {
   onDone: (count: number, requested: number) => void;
   autoPlan: ReturnType<typeof useStore>['autoPlan'];
-  weak: string[];
+  state: AppState;
 }) {
-  const [tag, setTag] = useState(weak[0] ?? 'array');
+  const [selectedTag, setTag] = useState<string>();
   const [difficulty, setDifficulty] = useState<Difficulty | undefined>('Easy');
   const [perDay, setPerDay] = useState(1);
   const [days, setDays] = useState(7);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string>();
+  const topicCounts = solvedByTopic(state);
+  const suggested = rankTopicGaps(POPULAR_TAGS, topicCounts);
+  const tag = selectedTag ?? suggested[0]?.slug ?? 'array';
+  const topicName = POPULAR_TAGS.find((topic) => topic.slug === tag)?.name;
+  const topicSolved = topicCounts?.get(tag) ?? 0;
+  const acceptedCount = accountProfile(state)?.acceptedProblemCount;
+  const storedCount = acceptedSlugs(state).length;
+  const canPlanTopic = canVerifyUnsolved(state, tag);
 
   const go = async () => {
     setBusy(true);
@@ -200,12 +203,14 @@ function AutoPlanner({
   return (
     <Card style={{ borderColor: colors.accent }}>
       <Text style={[s.body, { fontWeight: '700' }]}>✨ Auto-plan from a topic</Text>
-      <Text style={s.meta}>Picks free problems, easiest first, and skips known solves and questions already in your plan.</Text>
-      <Text style={s.meta}>LeetPing remembers the solves it syncs. Use “Mark as already solved” for older questions it missed.</Text>
-      {weak.length ? <Text style={s.meta}>Suggested from your weakest topics: {weak.map((w) => POPULAR_TAGS.find((t) => t.slug === w)?.name).join(', ')}</Text> : null}
+      <Text style={s.meta}>Picks free, unsolved problems in your chosen topic and difficulty. Stars highlight the topics you’ve practiced least.</Text>
+      {topicCounts ? <Text style={s.meta}>{topicName} · {topicSolved === 0 ? 'No accepted solves yet' : `${topicSolved} solved on LeetCode`}</Text> : null}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
         {POPULAR_TAGS.map((t) => (
-          <Chip key={t.slug} label={(weak.includes(t.slug) ? '★ ' : '') + t.name} active={tag === t.slug} onPress={() => setTag(t.slug)} />
+          <Chip key={t.slug} label={(suggested.some((topic) => topic.slug === t.slug) ? '★ ' : '') + t.name} active={tag === t.slug} onPress={() => {
+            setTag(t.slug);
+            setFeedback(undefined);
+          }} />
         ))}
       </View>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
@@ -224,7 +229,19 @@ function AutoPlanner({
           <Chip key={d} label={`${d} days`} active={days === d} onPress={() => setDays(d)} />
         ))}
       </View>
-      <Button label={`Plan ${perDay * days} problems`} onPress={go} loading={busy} />
+      {state.username ? (
+        <>
+          {!canPlanTopic ? (
+            <>
+              <Text style={s.meta}>{acceptedCount === undefined
+                ? 'Auto-plan checks your LeetCode profile before choosing questions.'
+                : `LeetPing has ${storedCount} accepted question IDs for ${acceptedCount} reported solves. Import your history to verify this topic.`}</Text>
+              <SolveHistoryImport key={state.username} username={state.username} />
+            </>
+          ) : acceptedCount === storedCount ? <Text style={s.meta}>Solve history matches your LeetCode profile.</Text> : null}
+          <Button label={`Plan ${perDay * days} problems`} onPress={go} loading={busy} />
+        </>
+      ) : <Button label="Connect LeetCode" onPress={() => router.push('/profile')} />}
       {feedback ? <Text accessibilityLiveRegion="polite" style={s.meta}>{feedback}</Text> : null}
     </Card>
   );

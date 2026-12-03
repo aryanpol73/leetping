@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AppState as RNAppState } from 'react-native';
 import { addDays, dayKey } from '../lib/dates';
 import {
@@ -13,9 +13,11 @@ import {
 import { autoComplete, registerBackgroundSync, STORAGE_KEY } from '../lib/background';
 import { rescheduleAll } from '../lib/notifications';
 import { findAutoPlanProblems, pickAutoPlanProblems, rememberSolved } from '../lib/planning';
+import { accountKey, accountProfile, canVerifyUnsolved, parseSolveHistory, rememberAccepted } from '../lib/solveHistory';
 import type { AppState, Difficulty, PlanItem, ProblemRef, Reminder } from '../lib/types';
 
 const AUTO_SYNC_MS = 5 * 60 * 1000;
+const PLAN_PROFILE_MAX_AGE_MS = 60 * 1000;
 
 function friendlyError(e: unknown): string {
   const msg = (e as Error)?.message ?? '';
@@ -55,6 +57,7 @@ interface Store {
   sync: () => Promise<void>;
   connect: (username: string) => Promise<void>;
   disconnect: () => void;
+  importSolveHistory: (text: string, username: string) => number;
   addToPlan: (p: ProblemRef, date: string, opts?: { time?: string; note?: string }) => void;
   autoPlan: (o: AutoPlanOptions) => Promise<number>;
   updatePlan: (id: string, patch: Partial<PlanItem>) => void;
@@ -80,7 +83,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [queued, setQueued] = useState(0);
   const stateRef = useRef(state);
   const planningRef = useRef(false);
-  stateRef.current = state;
+  useLayoutEffect(() => {
+    stateRef.current = state;
+  }, [state]);
 
   // Load once
   useEffect(() => {
@@ -125,6 +130,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         contests: val(contests) ?? s.contests,
         profile: p ?? s.profile,
         solvedQuestions: rememberSolved(s, p?.recent.map((submission) => submission.slug)),
+        acceptedQuestions: rememberAccepted(s, p?.recent.map((submission) => submission.slug)),
         plan: p ? autoComplete(s.plan, p.recent) : s.plan,
         lastSync: failed || s.username !== username ? s.lastSync : Date.now(),
       };
@@ -156,6 +162,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         username: profile.username,
         profile,
         solvedQuestions: rememberSolved({ username: profile.username, profile, solvedQuestions: rememberSolved(s) }),
+        acceptedQuestions: rememberAccepted({ username: profile.username, profile, acceptedQuestions: rememberAccepted(s) }),
         plan: autoComplete(s.plan, profile.recent),
         lastSync: Date.now(),
       }));
@@ -168,21 +175,48 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const importSolveHistory = useCallback((text: string, username: string) => {
+    const key = accountKey(username);
+    if (accountKey(stateRef.current.username) !== key) throw new Error('Your connected account changed. Import the history again.');
+    const slugs = parseSolveHistory(text, username);
+    setState((s) => accountKey(s.username) === key
+      ? { ...s, solvedQuestions: rememberSolved(s, s.acceptedQuestions?.[key]), acceptedQuestions: { ...s.acceptedQuestions, [key]: slugs } }
+      : s);
+    return slugs.length;
+  }, []);
+
   const autoPlan = useCallback(async (o: AutoPlanOptions) => {
     if (planningRef.current) return 0;
     planningRef.current = true;
     try {
       const need = o.perDay * o.days;
-      const { username, profile } = stateRef.current;
-      const fresh = username && Date.now() - (profile?.fetchedAt ?? 0) > AUTO_SYNC_MS
-        ? await fetchProfile(username).catch(() => undefined)
-        : undefined;
-      const accepted = fresh?.recent.map((submission) => submission.slug);
+      const initial = stateRef.current;
+      const { username } = initial;
+      if (!username) throw new Error('Connect your LeetCode username before using Auto-plan.');
+      const cached = accountProfile(initial);
+      const profile = cached?.acceptedProblemCount !== undefined && Date.now() - cached.fetchedAt <= PLAN_PROFILE_MAX_AGE_MS
+        ? cached
+        : await fetchProfile(username);
+      if (accountKey(profile.username) !== accountKey(username)) throw new Error('LeetCode returned a different account. Reconnect your profile.');
+      const recent = profile.recent.map((submission) => submission.slug);
+      const observed = (current: AppState) => {
+        const currentProfile = accountProfile(current);
+        return {
+          ...current,
+          profile: currentProfile && currentProfile.fetchedAt > profile.fetchedAt ? currentProfile : profile,
+          acceptedQuestions: rememberAccepted(current, recent),
+        };
+      };
+      const sameAccount = (current: AppState) => accountKey(current.username) === accountKey(username);
       const snapshot = () => {
         const current = stateRef.current;
-        if (current.username !== username) throw new Error('Your LeetCode account changed. Try Auto-plan again.');
-        return { ...current, solvedQuestions: rememberSolved(current, accepted) };
+        if (!sameAccount(current)) throw new Error('Your LeetCode account changed. Try Auto-plan again.');
+        const next = observed(current);
+        if (!canVerifyUnsolved(next, o.tagSlug)) throw new Error('Import or refresh your solve history to plan this topic, or choose a topic where you have zero solves.');
+        return next;
       };
+      setState((current) => sameAccount(current) ? observed(current) : current);
+      snapshot();
       const problems = await findAutoPlanProblems(listProblems, { tags: [o.tagSlug], difficulty: o.difficulty }, need, snapshot);
       const now = new Date();
       const picks = pickAutoPlanProblems(problems, snapshot(), need);
@@ -195,8 +229,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         addedAt: now.getTime(),
       }));
       setState((s) => {
-        if (s.username !== username) return s;
-        const updated = { ...s, solvedQuestions: rememberSolved(s, accepted) };
+        if (!sameAccount(s)) return s;
+        const updated = observed(s);
+        if (!canVerifyUnsolved(updated, o.tagSlug)) return updated;
         const available = new Set(pickAutoPlanProblems(items, updated, need).map((p) => p.slug));
         return { ...updated, plan: [...s.plan, ...items.filter((p) => available.has(p.slug))] };
       });
@@ -216,7 +251,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       sync,
       connect,
       autoPlan,
-      disconnect: () => setState((s) => ({ ...s, username: undefined, profile: undefined, solvedQuestions: rememberSolved(s) })),
+      importSolveHistory,
+      disconnect: () => setState((s) => ({
+        ...s, username: undefined, profile: undefined, solvedQuestions: rememberSolved(s), acceptedQuestions: rememberAccepted(s),
+      })),
       addToPlan: (p, date, opts) =>
         setState((s) => ({
           ...s,
@@ -270,7 +308,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setSetting: (k, v) => setState((s) => ({ ...s, [k]: v })),
       reschedule: async () => setQueued(await rescheduleAll(stateRef.current)),
     }),
-    [state, ready, syncing, syncError, queued, sync, connect, autoPlan],
+    [state, ready, syncing, syncError, queued, sync, connect, autoPlan, importSolveHistory],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

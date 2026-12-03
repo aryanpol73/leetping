@@ -12,6 +12,7 @@ import { Platform } from 'react-native';
 import { fetchDaily, fetchProfile, setFallbackApi } from './leetcode';
 import { rescheduleAll } from './notifications';
 import { rememberSolved } from './planning';
+import { rememberAccepted } from './solveHistory';
 import { autoComplete } from './schedule';
 import type { AppState } from './types';
 
@@ -31,13 +32,17 @@ if (Platform.OS !== 'web') {
         state.username ? fetchProfile(state.username).catch(() => undefined) : Promise.resolve(undefined),
         fetchDaily().catch(() => undefined),
       ]);
+      // Imports and plan edits can complete while the profile is being fetched.
+      const current = JSON.parse((await AsyncStorage.getItem(STORAGE_KEY)) ?? raw) as AppState;
+      if (current.username !== state.username) return BackgroundTask.BackgroundTaskResult.Success;
       const next: AppState = {
-        ...state,
-        profile: profile ?? state.profile,
-        solvedQuestions: rememberSolved(state, profile?.recent.map((submission) => submission.slug)),
-        daily: daily ?? state.daily,
-        plan: profile ? autoComplete(state.plan, profile.recent) : state.plan,
-        lastSync: profile ? Date.now() : state.lastSync,
+        ...current,
+        profile: profile && profile.fetchedAt >= (current.profile?.fetchedAt ?? 0) ? profile : current.profile,
+        solvedQuestions: rememberSolved(current, profile?.recent.map((submission) => submission.slug)),
+        acceptedQuestions: rememberAccepted(current, profile?.recent.map((submission) => submission.slug)),
+        daily: daily ?? current.daily,
+        plan: profile ? autoComplete(current.plan, profile.recent) : current.plan,
+        lastSync: profile ? Date.now() : current.lastSync,
       };
       await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next));
       await rescheduleAll(next);

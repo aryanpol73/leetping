@@ -1,9 +1,8 @@
 import type { ProblemFilters } from './leetcode';
+import { acceptedSlugs, accountKey } from './solveHistory';
 import type { AppState, ProblemRef } from './types';
 
-type SolveState = Pick<AppState, 'username' | 'profile' | 'solvedQuestions'>;
-
-const accountKey = (username: string | undefined) => username ? `leetcode:${username.trim().toLowerCase()}` : 'local';
+type SolveState = Pick<AppState, 'username' | 'profile' | 'solvedQuestions' | 'acceptedQuestions'>;
 
 export function rememberSolved(state: SolveState, slugs: Iterable<string | undefined> = []): AppState['solvedQuestions'] {
   const key = accountKey(state.username);
@@ -16,10 +15,15 @@ export function rememberSolved(state: SolveState, slugs: Iterable<string | undef
 }
 
 export function knownSolved(state: SolveState): Set<string> {
-  return new Set(rememberSolved(state)?.[accountKey(state.username)] ?? []);
+  return new Set([...(rememberSolved(state)?.[accountKey(state.username)] ?? []), ...acceptedSlugs(state)]);
 }
 
 type PlanningState = SolveState & Pick<AppState, 'plan'>;
+
+export function rankTopicGaps<T extends { slug: string }>(topics: T[], counts?: ReadonlyMap<string, number>, limit = 3): T[] {
+  if (!counts) return [];
+  return [...topics].sort((a, b) => (counts.get(a.slug) ?? 0) - (counts.get(b.slug) ?? 0)).slice(0, limit);
+}
 
 export function pickAutoPlanProblems(problems: ProblemRef[], state: PlanningState, count: number): ProblemRef[] {
   if (count <= 0) return [];
@@ -54,7 +58,10 @@ export async function findAutoPlanProblems(
       seen.add(problem.slug);
       return true;
     });
-    candidates.push(...fresh);
+    candidates.push(...fresh.filter((problem) =>
+      (!filters.difficulty || problem.difficulty === filters.difficulty)
+      && (!problem.tagSlugs?.length || filters.tags?.every((tag) => problem.tagSlugs?.includes(tag)) !== false),
+    ));
     skip += result.problems.length;
     if (!fresh.length || skip >= result.total || pickAutoPlanProblems(candidates, currentState(), count).length >= count) break;
   }
