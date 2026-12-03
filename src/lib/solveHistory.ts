@@ -43,6 +43,13 @@ export function canVerifyUnsolved(state: HistoryState, topic: string): boolean {
   return topics !== undefined && (topics.get(topic) ?? 0) === 0;
 }
 
+export function hasVerifiedTopicHistory(state: HistoryState, topic: string, matchingSolves: string[]): boolean {
+  const count = solvedByTopic(state)?.get(topic);
+  if (count === undefined || count === 0) return false;
+  const accepted = new Set(acceptedSlugs(state));
+  return new Set(matchingSolves.filter((slug) => accepted.has(slug))).size === count;
+}
+
 export function parseSolveHistory(text: string, username: string): string[] {
   if (text.length > SOLVE_HISTORY_LIMIT) throw new Error('This history file is too large.');
   let data: unknown;

@@ -235,7 +235,7 @@ function AutoPlanner({
             <>
               <Text style={s.meta}>{acceptedCount === undefined
                 ? 'Auto-plan checks your LeetCode profile before choosing questions.'
-                : `LeetPing has ${storedCount} accepted question IDs for ${acceptedCount} reported solves. Auto-plan needs the missing solves to check this topic.`}</Text>
+                : `LeetPing knows ${storedCount} of your ${acceptedCount} solves. Auto-plan will check whether it can verify this topic separately.`}</Text>
               <SolveHistorySync key={state.username} />
               <SolveHistoryImport username={state.username} />
             </>

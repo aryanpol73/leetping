@@ -12,7 +12,7 @@ export function SolveHistorySync() {
   const { browserSolveSync } = useStore();
   const [setup, setSetup] = useState(false);
   if (!supportsBrowserSolveSync()) {
-    return <Text style={s.meta}>Recent Accepted submissions sync automatically. Full-history sync is available on desktop Chrome and Edge.</Text>;
+    return <Text style={s.meta}>LeetPing automatically saves your recent Accepted submissions. Auto-plan checks the chosen topic before adding questions.</Text>;
   }
   if (browserSolveSync === 'synced') {
     return <Text style={[s.meta, { color: colors.good }]}>Browser sync is active. Auto-plan refreshes your solved list before choosing questions.</Text>;

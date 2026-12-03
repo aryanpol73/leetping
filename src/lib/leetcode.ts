@@ -268,6 +268,22 @@ export async function fetchProblem(slug: string): Promise<ProblemRef | null> {
   );
 }
 
+/** Loads tag membership of confirmed solves in batches without fetching problem statements. */
+export async function findAcceptedInTopic(slugs: string[], topic: string, needed: number): Promise<string[]> {
+  const batchSize = 35;
+  const matches: string[] = [];
+  for (let offset = 0; offset < slugs.length && matches.length < needed; offset += batchSize) {
+    if (slugs.length - offset + matches.length < needed) break;
+    const batch = slugs.slice(offset, offset + batchSize);
+    const fields = batch.map((slug, i) => `q${i}: question(titleSlug: ${JSON.stringify(slug)}) { topicTags { slug } }`);
+    const data = await gql<Record<string, { topicTags?: { slug: string }[] } | null>>(`{ ${fields.join('\n')} }`);
+    batch.forEach((slug, i) => {
+      if (data?.[`q${i}`]?.topicTags?.some((tag) => tag.slug === topic)) matches.push(slug);
+    });
+  }
+  return matches;
+}
+
 export interface ProblemFilters {
   search?: string;
   tags?: string[]; // tag slugs

@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { practiceAlarm } from '../src/lib/alarmMessages';
 import { addDays, dayKey } from '../src/lib/dates';
 import { findAutoPlanProblems, knownSolved, pickAutoPlanProblems, rankTopicGaps, rememberSolved } from '../src/lib/planning';
-import { canVerifyUnsolved, parseSolveHistory, rememberAccepted, solvedByTopic } from '../src/lib/solveHistory';
+import { canVerifyUnsolved, hasVerifiedTopicHistory, parseSolveHistory, rememberAccepted, solvedByTopic } from '../src/lib/solveHistory';
 import { autoComplete, buildQueue, MAX_QUEUED, solvedToday } from '../src/lib/schedule';
 import type { AppState, PlanItem, Profile } from '../src/lib/types';
 
@@ -288,4 +288,58 @@ test('browser sync reads the signed-in account and returns only confirmed proble
   assert.deepEqual(await read('another'), { status: 'wrong-account' });
   history.num_solved = 2;
   assert.deepEqual(await read('user'), { status: 'failed' });
+});
+
+test('a practiced topic can be verified while unrelated older history is missing', () => {
+  const state = base({
+    username: 'u',
+    profile: {
+      ...profileWith([]),
+      acceptedProblemCount: 12,
+      topicCountsAvailable: true,
+      skills: [{ tag: 'Array', slug: 'array', solved: 2, level: 'fundamental' }],
+    },
+    acceptedQuestions: { 'leetcode:u': ['two-sum', 'three-sum', 'lru-cache'] },
+  });
+  assert.equal(canVerifyUnsolved(state, 'array'), false);
+  assert.equal(hasVerifiedTopicHistory(state, 'array', ['two-sum', 'three-sum']), true);
+  assert.equal(hasVerifiedTopicHistory(state, 'array', ['two-sum', 'two-sum']), false);
+  assert.equal(hasVerifiedTopicHistory(state, 'array', ['two-sum', 'unknown']), false);
+  assert.deepEqual(pickAutoPlanProblems([item({ slug: 'two-sum' }), item({ slug: 'new-array-problem' })], state, 2).map((p) => p.slug), ['new-array-problem']);
+});
+
+test('the web service worker saves Accepted slugs during periodic checks and keeps the data on this device', async () => {
+  type WorkerEvent = { tag?: string; waitUntil: (result: Promise<unknown>) => void };
+  const handlers = new Map<string, (event: WorkerEvent) => void>();
+  const entries = new Map([
+    ['/local-solve-sync/account', new Response('u')],
+    ['/local-solve-sync/history/u', new Response(JSON.stringify({ slugs: ['old-solve'], updatedAt: 0 }))],
+  ]);
+  let fetches = 0;
+  runInNewContext(readFileSync('public/sw.js', 'utf8'), {
+    AbortSignal,
+    Response,
+    self: { addEventListener: (name: string, handler: (event: WorkerEvent) => void) => handlers.set(name, handler) },
+    caches: { open: async (name: string) => {
+      assert.equal(name, 'leetping-solves-v1');
+      return {
+        match: async (key: string) => entries.get(key)?.clone(),
+        put: async (key: string, value: Response) => { entries.set(key, value.clone()); },
+      };
+    } },
+    fetch: async (url: string, request: RequestInit) => {
+      assert.equal(url, '/api/leetcode');
+      assert.equal(JSON.parse(String(request.body)).variables.username, 'u');
+      fetches++;
+      return { ok: true, json: async () => ({ data: { matchedUser: { username: 'U' }, recentAcSubmissionList: [{ titleSlug: 'two-sum' }] } }) };
+    },
+  });
+  const run = () => new Promise((resolve, reject) => handlers.get('periodicsync')!({
+    tag: 'leetping-recent-solves',
+    waitUntil: (result) => { result.then(resolve, reject); },
+  }));
+  await run();
+  assert.deepEqual((await entries.get('/local-solve-sync/history/u')?.clone().json()).slugs, ['old-solve', 'two-sum']);
+  await run();
+  assert.equal(fetches, 1);
 });

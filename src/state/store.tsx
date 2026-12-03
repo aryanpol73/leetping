@@ -8,13 +8,15 @@ import {
   fetchDaily,
   fetchProfile,
   fetchUpcomingContests,
+  findAcceptedInTopic,
   listProblems,
   setFallbackApi,
 } from '../lib/leetcode';
 import { autoComplete, registerBackgroundSync, STORAGE_KEY } from '../lib/background';
+import { cachedMobileWebSolves, configureMobileWebSolveSync } from '../lib/mobileWebSolveSync';
 import { rescheduleAll } from '../lib/notifications';
 import { findAutoPlanProblems, pickAutoPlanProblems, rememberSolved } from '../lib/planning';
-import { accountKey, accountProfile, canVerifyUnsolved, parseSolveHistory, rememberAccepted } from '../lib/solveHistory';
+import { acceptedSlugs, accountKey, accountProfile, canVerifyUnsolved, hasVerifiedTopicHistory, parseSolveHistory, rememberAccepted, solvedByTopic } from '../lib/solveHistory';
 import type { AppState, Difficulty, PlanItem, ProblemRef, Reminder } from '../lib/types';
 
 const AUTO_SYNC_MS = 5 * 60 * 1000;
@@ -101,6 +103,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => setFallbackApi(state.fallbackApi), [state.fallbackApi]);
+  useEffect(() => {
+    if (ready) void configureMobileWebSolveSync(state.username);
+  }, [ready, state.username]);
 
   // Persist + re-plan alarms (debounced) on every change
   useEffect(() => {
@@ -129,10 +134,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setSyncing(true);
     setSyncError(undefined);
     const username = stateRef.current.username;
-    const [daily, contests, profile] = await Promise.allSettled([
+    const [daily, contests, profile, webSolves] = await Promise.allSettled([
       fetchDaily(),
       fetchUpcomingContests(),
       username ? fetchProfile(username) : Promise.resolve(undefined),
+      username ? cachedMobileWebSolves(username) : Promise.resolve([]),
     ]);
     const val = <T,>(r: PromiseSettledResult<T>) => (r.status === 'fulfilled' ? r.value : undefined);
     const failed = [daily, contests, profile].find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
@@ -145,7 +151,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         contests: val(contests) ?? s.contests,
         profile: p ?? s.profile,
         solvedQuestions: rememberSolved(s, p?.recent.map((submission) => submission.slug)),
-        acceptedQuestions: rememberAccepted(s, p?.recent.map((submission) => submission.slug)),
+        acceptedQuestions: rememberAccepted(s, s.username === username
+          ? [...(p?.recent.map((submission) => submission.slug) ?? []), ...(val(webSolves) ?? [])]
+          : []),
         plan: p ? autoComplete(s.plan, p.recent) : s.plan,
         lastSync: failed || s.username !== username ? s.lastSync : Date.now(),
       };
@@ -215,12 +223,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const initial = stateRef.current;
       const { username } = initial;
       if (!username) throw new Error('Connect your LeetCode username before using Auto-plan.');
-      const [publicProfile, browserHistory] = await Promise.allSettled([fetchProfile(username), syncSolveHistory(username)]);
+      const [publicProfile, browserHistory, webHistory] = await Promise.allSettled([
+        fetchProfile(username), syncSolveHistory(username), cachedMobileWebSolves(username),
+      ]);
       const synced = browserHistory.status === 'fulfilled' && browserHistory.value.status === 'synced' ? browserHistory.value : undefined;
       const profile = publicProfile.status === 'fulfilled' ? publicProfile.value : synced ? accountProfile(initial) : undefined;
       if (!profile) throw new Error('Could not refresh your solves on LeetCode. Try Auto-plan again.');
       if (accountKey(profile.username) !== accountKey(username)) throw new Error('LeetCode returned a different account. Reconnect your profile.');
-      const slugs = [...profile.recent.map((submission) => submission.slug), ...(synced?.slugs ?? [])];
+      const slugs = [
+        ...profile.recent.map((submission) => submission.slug),
+        ...(synced?.slugs ?? []),
+        ...(webHistory.status === 'fulfilled' ? webHistory.value : []),
+      ];
       const observed = (current: AppState) => {
         const currentProfile = accountProfile(current);
         return {
@@ -230,9 +244,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         };
       };
       const sameAccount = (current: AppState) => accountKey(current.username) === accountKey(username);
+      let verifiedTopic: string[] = [];
       const canPlan = (current: AppState) =>
         (synced !== undefined && synced.slugs.length >= (accountProfile(current)?.acceptedProblemCount ?? 0))
-        || canVerifyUnsolved(current, o.tagSlug);
+        || canVerifyUnsolved(current, o.tagSlug)
+        || hasVerifiedTopicHistory(current, o.tagSlug, verifiedTopic);
       const snapshot = () => {
         const current = stateRef.current;
         if (!sameAccount(current)) throw new Error('Your LeetCode account changed. Try Auto-plan again.');
@@ -241,12 +257,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           const status = browserHistory.status === 'fulfilled' ? browserHistory.value.status : 'failed';
           if (status === 'signed-out') throw new Error('Sign in to LeetCode in this browser and try Auto-plan again.');
           if (status === 'wrong-account') throw new Error('The browser is signed in to a different LeetCode account.');
-          if (status === 'unavailable') throw new Error('Set up automatic solve sync, or import your solve history on this device to plan this topic.');
-          throw new Error('LeetCode did not return a complete solve list. Try syncing again or choose a topic with zero solves.');
+          throw new Error('Some older solves in this topic are still missing. Try a topic with zero solves, or add your older history once.');
         }
         return next;
       };
       setState((current) => sameAccount(current) ? observed(current) : current);
+      const current = stateRef.current;
+      if (!sameAccount(current)) throw new Error('Your LeetCode account changed. Try Auto-plan again.');
+      const next = observed(current);
+      if (!canPlan(next)) {
+        const topicCount = solvedByTopic(next)?.get(o.tagSlug);
+        if (topicCount) {
+          verifiedTopic = await findAcceptedInTopic(acceptedSlugs(next), o.tagSlug, topicCount).catch(() => []);
+        }
+      }
       snapshot();
       const problems = await findAutoPlanProblems(listProblems, { tags: [o.tagSlug], difficulty: o.difficulty }, need, snapshot);
       const now = new Date();
